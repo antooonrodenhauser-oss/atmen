@@ -1,0 +1,98 @@
+// Töne: hoch = einatmen, tief = ausatmen. Der Alarm ist lauter und klingt deutlich anders (doppelter, heller Schlag).
+const PITCH = { in: 528, out: 352 };
+const NORMAL = 0.35;               // lässt Luft nach oben, damit der Alarm bei jeder Lautstärke lauter ist
+const ALARM = 1;
+const TOO_LATE = 0.3;
+
+export const SOUNDS = {
+  glocke: {
+    name: 'Glocke',
+    partials: [[1, 1], [2.01, 0.35], [3.02, 0.12]],
+    attack: 0.01, hold: 0, release: 2.2, wave: 'sine', glide: 1,
+  },
+  sanft: {
+    name: 'Sanft',
+    partials: [[0.5, 0.8], [1, 0.6]],
+    attack: 0.35, hold: 0.3, release: 1.1, wave: 'sine', glide: 1.12,
+  },
+  holz: {
+    name: 'Holz',
+    partials: [[1, 1], [2.7, 0.4]],
+    attack: 0.003, hold: 0.02, release: 0.22, wave: 'triangle', glide: 1,
+  },
+};
+
+export class Sound {
+  /** Muss direkt aus einem Tippen heraus entstehen, sonst bleibt der Browser stumm. */
+  constructor() {
+    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.master = this.ctx.createGain();
+    const limiter = this.ctx.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.ratio.value = 12;
+    this.master.connect(limiter).connect(this.ctx.destination);
+    this.resume();
+  }
+
+  resume() { if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); }
+
+  setVolume(volume) { this.master.gain.value = volume ** 1.6; }
+
+  setVoice(id) { this.voice = SOUNDS[id]; }
+
+  /** Rechnet die Uhr des Handys in die Uhr der Tonausgabe um, samt Verzögerung bis zum Lautsprecher oder Ohrhörer. */
+  #toContext(time) {
+    const now = performance.now() / 1000;
+    const plain = this.ctx.currentTime + (time - now) - (this.ctx.outputLatency || 0);
+    const stamp = this.ctx.getOutputTimestamp?.();
+    if (!stamp?.performanceTime) return plain;
+    const exact = stamp.contextTime + (time - stamp.performanceTime / 1000);
+    return Math.abs(exact - plain) < 1 ? exact : plain;
+  }
+
+  /** @param tone { kind: 'in'|'out', time (Uhr des Handys, Sekunden), alarm } */
+  play({ kind, time, alarm }) {
+    const at = this.#toContext(time);
+    if (at < this.ctx.currentTime - TOO_LATE) return;
+    const start = Math.max(at, this.ctx.currentTime);
+    if (!alarm) return this.#strike(PITCH[kind], start, NORMAL, kind === 'in');
+    for (const gap of [0, 0.22]) {
+      this.#strike(PITCH[kind], start + gap, ALARM, kind === 'in');
+      this.#note(PITCH[kind] * 2, start + gap, 0.35, { attack: 0.005, hold: 0.05, release: 0.25, wave: 'sawtooth', glide: 1 });
+    }
+  }
+
+  /** Zwei tiefe kurze Töne: Verbindung zum Gurt weg. */
+  playLost() {
+    const t = this.ctx.currentTime + 0.05;
+    for (const gap of [0, 0.35]) {
+      this.#note(196, t + gap, 0.6, { attack: 0.01, hold: 0.12, release: 0.12, wave: 'triangle', glide: 1 });
+    }
+  }
+
+  #strike(pitch, at, gain, rising) {
+    const { partials, glide, ...shape } = this.voice;
+    const total = partials.reduce((s, [, g]) => s + g, 0);
+    for (const [factor, g] of partials) {
+      this.#note(pitch * factor, at, (gain * g) / total, { ...shape, glide: rising ? glide : 1 / glide });
+    }
+  }
+
+  #note(frequency, at, gain, { attack, hold, release, wave, glide }) {
+    const osc = this.ctx.createOscillator();
+    const env = this.ctx.createGain();
+    const end = at + attack + hold + release;
+    osc.type = wave;
+    osc.frequency.setValueAtTime(frequency, at);
+    if (glide !== 1) osc.frequency.linearRampToValueAtTime(frequency * glide, at + attack + hold);
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(gain, at + attack);
+    env.gain.setValueAtTime(gain, at + attack + hold);
+    env.gain.exponentialRampToValueAtTime(0.0005, end);
+    osc.connect(env).connect(this.master);
+    osc.start(at);
+    osc.stop(end + 0.05);
+  }
+
+  close() { return this.ctx.close(); }
+}
