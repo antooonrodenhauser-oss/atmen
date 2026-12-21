@@ -35,9 +35,11 @@ button[aria-pressed="true"] { border-color: var(--in); color: var(--in); }
 .row button { width: 60px; font-size: 26px; padding: 0; }
 .row output { min-width: 86px; text-align: center; font-variant-numeric: tabular-nums; }
 .choices { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
+.choices.wrap { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 .slider { display: flex; align-items: center; gap: 14px; }
 .slider input { flex: 1; height: 44px; accent-color: var(--in); }
 .message { background: #4a2226; border-radius: 12px; padding: 12px 14px; }
+.message[data-kind="info"] { background: #1d3d2c; }
 .note, .legend, #detail { color: var(--soft); font-size: 16px; }
 header { display: flex; justify-content: space-between; gap: 12px; min-height: 118px; }
 #phase { font-size: 34px; font-weight: 700; min-width: 70px; text-align: right; color: var(--soft); }

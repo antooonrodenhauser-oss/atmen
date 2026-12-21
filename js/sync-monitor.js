@@ -1,20 +1,27 @@
-// Regel für den Sync-Alarm: zwei Atemzüge in Folge neben dem Ton → Alarm, zwei in Folge im Takt → Alarm aus.
+// Regel für den Sync-Alarm: alarmAfter Töne in Folge daneben → Alarm, zwei in Folge getroffen → Alarm aus.
 //
-// Bewertet wird je Einatem-Ton. Ein Takt zählt als getroffen, wenn im Fenster um seinen Ton genau dann ein Einatmen
-// beginnt und im übrigen Takt keins. So fällt auch auf, wer doppelt so schnell oder halb so schnell atmet.
-const STREAK = 2;
+// Bewertet wird je Einatem-Ton. Ein Ton zählt als getroffen, wenn im Fenster um ihn ein Einatmen beginnt. Weitere
+// Atemzüge zwischen den Tönen (etwa ein paar schnelle zum Nachholen) zählen nicht. Daneben ist ein Ton nur, wenn in
+// seinem Fenster kein Einatmen beginnt.
+export const ALARM_AFTER = { min: 1, max: 10, default: 3 };
+const HITS_TO_CLEAR = 2;
 const ROUNDING = 1e-9;
 
 export class SyncMonitor {
-  /** @param firstCycle Takte davor werden nicht bewertet */
-  constructor(metronome, windowSec, firstCycle = 0) {
+  /**
+   * @param alarmAfter so viele Töne daneben in Folge, dann kommt der Alarm
+   * @param firstCycle Takte davor werden nicht bewertet
+   */
+  constructor(metronome, windowSec, alarmAfter = ALARM_AFTER.default, firstCycle = 0) {
     this.metronome = metronome;
     this.windowSec = windowSec;
+    this.alarmAfter = alarmAfter;
     this.next = firstCycle;
     this.onsets = [];
     this.blindCycles = new Set();
     this.alarm = false;
-    this.streak = 0;               // Takte in Folge, die gegen den jetzigen Zustand sprechen
+    this.misses = 0;               // Töne daneben in Folge; ein späterer, sich steigernder Warnton kann hier ansetzen
+    this.hits = 0;                 // Töne getroffen in Folge
     this.verdicts = [];            // { n, time, hit, offset } für die Anzeige
   }
 
@@ -45,11 +52,14 @@ export class SyncMonitor {
     if (this.blindCycles.delete(n)) return;
 
     const inside = offsets.filter((o) => Math.abs(o) <= this.effectiveWindow + ROUNDING);
-    const hit = inside.length > 0 && inside.length === offsets.length;
-    this.verdicts.push({ n, time: tone, hit, offset: offsets[0] ?? null });
+    const hit = inside.length > 0;
+    const shown = (hit ? inside : offsets).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? null;
+    this.verdicts.push({ n, time: tone, hit, offset: shown });
     if (this.verdicts.length > 20) this.verdicts.shift();
 
-    this.streak = hit === this.alarm ? this.streak + 1 : 0;
-    if (this.streak >= STREAK) { this.alarm = !this.alarm; this.streak = 0; }
+    this.misses = hit ? 0 : this.misses + 1;
+    this.hits = hit ? this.hits + 1 : 0;
+    if (!this.alarm && this.misses >= this.alarmAfter) this.alarm = true;
+    if (this.alarm && this.hits >= HITS_TO_CLEAR) this.alarm = false;
   }
 }

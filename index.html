@@ -19,7 +19,8 @@
     <button id="start-calibrate" class="big"><b>Kalibrieren</b><span>Deinen Rhythmus messen, dann Töne darin</span></button>
 
     <section>
-      <h2>Rhythmus <small id="rhythm-source"></small></h2>
+      <h2>Rhythmus</h2>
+      <div id="rhythms" class="choices wrap"></div>
       <div class="row"><span>Einatmen</span>
         <button data-rhythm="inSec" data-step="-1" aria-label="Einatmen kürzer">−</button>
         <output id="in-value"></output>
@@ -28,6 +29,7 @@
         <button data-rhythm="outSec" data-step="-1" aria-label="Ausatmen kürzer">−</button>
         <output id="out-value"></output>
         <button data-rhythm="outSec" data-step="1" aria-label="Ausatmen länger">+</button></div>
+      <div class="choices"><button id="rhythm-new">Neu</button><button id="rhythm-rename">Umbenennen</button><button id="rhythm-delete">Löschen</button></div>
     </section>
 
     <section>
@@ -38,12 +40,17 @@
     </section>
 
     <section>
-      <h2>Fenster für Sync</h2>
+      <h2>Sync</h2>
       <div class="row"><span>Erlaubte Abweichung</span>
         <button data-window="-1" aria-label="Fenster kleiner">−</button>
         <output id="window-value"></output>
         <button data-window="1" aria-label="Fenster größer">+</button></div>
       <p id="window-note" class="note" hidden></p>
+      <div class="row"><span>Warnton nach</span>
+        <button data-alarm-after="-1" aria-label="Warnton früher">−</button>
+        <output id="alarm-after-value"></output>
+        <button data-alarm-after="1" aria-label="Warnton später">+</button></div>
+      <p class="note">So viele Töne in Folge ohne Einatmen im Fenster, dann kommt der Warnton.</p>
     </section>
 
     <button id="demo" class="quiet">Ohne Gurt ausprobieren</button>
@@ -59,6 +66,7 @@
     <p class="legend"><i class="in"></i>▲ Einatmen <i class="out"></i>▼ Ausatmen · Linien = Töne</p>
     <button id="choose" class="big" hidden><b>Gurt neu auswählen</b><span>Falls sich die H10 nicht findet</span></button>
     <button id="astray" hidden></button>
+    <div class="choices"><button id="slower">Langsamer</button><button id="faster">Schneller</button></div>
     <button id="sync-toggle"></button>
     <button id="recalibrate">Neu kalibrieren</button>
     <button id="flip">Ein und aus tauschen</button>

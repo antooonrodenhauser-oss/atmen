@@ -4,7 +4,9 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET' || new URL(request.url).origin !== location.origin) return;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.endsWith('/einstellungen.json')) return;   // Änderungen von Claude: immer frisch, nie im Speicher
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {

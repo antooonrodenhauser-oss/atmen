@@ -2,13 +2,19 @@
 import { BREATHS } from './calibrator.js';
 import { drawChart } from './chart.js';
 import { DemoBelt } from './demo-belt.js';
-import { H10, bluetoothAvailable, findDevice } from './h10.js';
+import { H10, PC_SILENT_TRIES, bluetoothAvailable, findDevice } from './h10.js';
 import { ACC_RATE_HZ } from './pmd.js';
 import { Recorder } from './recorder.js';
 import { Resampler } from './resampler.js';
 import { Session } from './session.js';
 import { SOUNDS, Sound } from './sound.js';
-import { WINDOW, loadSettings, saveSettings, stepRhythm } from './settings.js';
+import { FILE as CHANGES_FILE, applyChanges } from './claude-changes.js';
+import { stepRhythm } from './rhythm.js';
+import {
+  MEASURED, WINDOW, freeName, loadSettings, makeRhythm, putRhythm, removeRhythm, renameRhythm, saveSettings,
+  selectedRhythm,
+} from './settings.js';
+import { ALARM_AFTER } from './sync-monitor.js';
 
 const $ = (id) => document.getElementById(id);
 const seconds = () => performance.now() / 1000;
@@ -18,6 +24,9 @@ const TICK = 100;
 const AHEAD_VISIBLE = 0.5;         // so weit im Voraus werden Töne eingeplant
 const AHEAD_HIDDEN = 2.5;          // im Hintergrund weckt Chrome die Seite nur noch einmal pro Sekunde
 const LOST_AFTER = 4;              // Sekunden ohne Daten, bis der Warnton kommt
+const ON_PC = /Windows/.test(navigator.userAgent);
+const PC_NO_DATA = 'Am PC liefert die H10 derzeit keine Messdaten. Das ist ein Problem von Windows, '
+  + 'nicht von dir oder dem Gurt. Bitte nimm vorerst das Handy.';
 
 const settings = loadSettings();
 let run = null;                    // laufende Sitzung
@@ -29,6 +38,7 @@ function change(values) {
   run?.sound.setVolume(settings.volume);
   run?.sound.setVoice(settings.sound);
   run?.session.setWindow(settings.windowSec);
+  run?.session.setAlarmAfter(settings.alarmAfter);
   renderSettings();
 }
 
@@ -51,10 +61,12 @@ async function start(mode, { demo = false } = {}) {
   const session = new Session({
     calibrate: mode === 'calibrate',
     sync: mode === 'sync',
-    rhythm: settings.rhythm,
+    rhythm: { inSec: selectedRhythm(settings).inSec, outSec: selectedRhythm(settings).outSec },
     windowSec: settings.windowSec,
+    alarmAfter: settings.alarmAfter,
     onRhythm: (rhythm) => {
-      change({ rhythm, measured: true });
+      const measured = makeRhythm(MEASURED, rhythm.inSec, rhythm.outSec);
+      if (measured) change({ rhythms: putRhythm(settings.rhythms, measured), selected: MEASURED });
       recorder.event(session.lastTime, `rhythmus ${rhythm.inSec.toFixed(2)}/${rhythm.outSec.toFixed(2)}`);
     },
   });
@@ -77,8 +89,11 @@ function connect(device) {
   const handlers = {
     onFrame: (frame, arrival) => { if (run === mine) onFrame(frame, arrival); },
     onState: (link, error) => { if (run === mine) Object.assign(run, { link, error }); },
+    onGiveUp: () => { if (run === mine) { stop(); showMessage(PC_NO_DATA); } },
   };
-  run.belt = run.demo ? new DemoBelt(() => mine.session, handlers) : new H10(device, handlers);
+  run.belt = run.demo
+    ? new DemoBelt(() => mine.session, handlers)
+    : new H10(device, handlers, { giveUpAfter: ON_PC ? PC_SILENT_TRIES : Infinity });
 }
 
 function onFrame(frame, arrival) {
@@ -125,6 +140,7 @@ function stop() {
   run.wakeLock?.release().catch(() => {});
   run = null;
   show('home');
+  fetchChanges();
 }
 
 async function keepAwake() {
@@ -139,6 +155,7 @@ async function keepAwake() {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
+  if (!run) fetchChanges();
   keepAwake();
   run?.sound.resume();
 });
@@ -153,8 +170,9 @@ function show(screen) {
   renderSettings();
 }
 
-function showMessage(text) {
+function showMessage(text, kind = 'problem') {
   $('message').textContent = text;
+  $('message').dataset.kind = kind;
   $('message').hidden = !text;
 }
 
@@ -173,13 +191,22 @@ function describe(now) {
   if (session.stage === 'measure') {
     return ['Atme frei', `Ich messe deinen Rhythmus: ${session.calibrator.done} von ${BREATHS}`, 'busy'];
   }
-  const hint = session.unsure ? 'Ein und aus nicht sicher erkannt. Vertauscht? Dann unten tauschen.' : `Takt: ${rhythmText(session.rhythm)}`;
+  const hint = session.unsure ? 'Ein und aus nicht sicher erkannt. Vertauscht? Dann unten tauschen.' : `Takt: ${paceText(session)}`;
   if (!session.sync) return ['Takt läuft', hint, 'good'];
   if (session.alarm) return ['Nicht im Takt', 'Zurück zum Ton: hoch = ein, tief = aus', 'alarm'];
   return monitor?.verdicts.length ? ['Im Takt', hint, 'good'] : ['Sync läuft', hint, 'good'];
 }
 
 const rhythmText = ({ inSec, outSec }) => `${german(inSec)} s ein, ${german(outSec)} s aus`;
+
+const tonesText = (n) => (n === 1 ? '1 Ton' : `${n} Tönen`);
+
+function paceText(session) {
+  const { tempo } = session;
+  if (!tempo) return rhythmText(session.paced);
+  const percent = Math.round((1.05 ** tempo - 1) * 100);
+  return `${rhythmText(session.paced)} (${percent > 0 ? '+' : ''}${percent} %)`;
+}
 
 function renderSession(now) {
   const { session } = run;
@@ -192,6 +219,7 @@ function renderSession(now) {
   $('phase').dataset.kind = hint > 0 ? 'in' : hint < 0 ? 'out' : '';
   $('sync-toggle').textContent = session.sync ? 'Sync-Alarm ausschalten' : 'Sync-Alarm einschalten';
   $('recalibrate').disabled = session.stage !== 'pace';
+  $('slower').disabled = $('faster').disabled = !session.metronome;
   $('flip').disabled = !session.detector.axis;
   $('choose').hidden = run.demo || now - run.lastData < 15;
   $('astray').hidden = !run.demo;
@@ -216,14 +244,23 @@ function draw() {
 }
 
 function renderSettings() {
-  const { rhythm, measured, windowSec, volume, sound } = settings;
+  const { rhythms, selected, windowSec, alarmAfter, volume, sound } = settings;
+  const rhythm = selectedRhythm(settings);
+  $('rhythms').replaceChildren(...rhythms.map(({ name }) => {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.ariaPressed = String(name === selected);
+    button.onclick = () => change({ selected: name });
+    return button;
+  }));
   $('in-value').textContent = `${german(rhythm.inSec)} s`;
   $('out-value').textContent = `${german(rhythm.outSec)} s`;
-  $('rhythm-source').textContent = measured ? 'bei dir gemessen' : 'von Hand eingestellt';
+  $('rhythm-delete').disabled = rhythms.length < 2;
   $('window-value').textContent = `± ${german(windowSec, 2)} s`;
   const limit = (rhythm.inSec + rhythm.outSec) / 3;
   $('window-note').hidden = windowSec <= limit;
   $('window-note').textContent = `Bei diesem schnellen Takt gelten höchstens ± ${german(limit, 2)} s.`;
+  $('alarm-after-value').textContent = tonesText(alarmAfter);
   for (const slider of document.querySelectorAll('.volume')) slider.value = volume;
   for (const button of $('sounds').children) button.ariaPressed = String(button.dataset.sound === sound);
 }
@@ -273,13 +310,33 @@ for (const slider of document.querySelectorAll('.volume')) {
   slider.oninput = () => change({ volume: Number(slider.value) });
 }
 for (const button of document.querySelectorAll('[data-rhythm]')) {
-  button.onclick = () => change({
-    rhythm: stepRhythm(settings.rhythm, button.dataset.rhythm, Number(button.dataset.step)), measured: false,
-  });
+  button.onclick = () => {
+    const rhythm = selectedRhythm(settings);
+    change({ rhythms: putRhythm(settings.rhythms, stepRhythm(rhythm, button.dataset.rhythm, Number(button.dataset.step))) });
+  };
 }
+$('rhythm-new').onclick = () => {
+  const { inSec, outSec } = selectedRhythm(settings);
+  const name = freeName(settings.rhythms);
+  change({ rhythms: putRhythm(settings.rhythms, { name, inSec, outSec }), selected: name });
+};
+$('rhythm-rename').onclick = () => {
+  const name = prompt('Neuer Name für den Rhythmus:', settings.selected);
+  if (name !== null) change(renameRhythm(settings, settings.selected, name));
+};
+$('rhythm-delete').onclick = () => {
+  if (confirm(`Rhythmus „${settings.selected}" löschen?`)) change(removeRhythm(settings, settings.selected));
+};
+$('slower').onclick = () => run.session.changeTempo(-1, Math.max(run.scheduledUntil, seconds()));
+$('faster').onclick = () => run.session.changeTempo(1, Math.max(run.scheduledUntil, seconds()));
 for (const button of document.querySelectorAll('[data-window]')) {
   button.onclick = () => change({
     windowSec: Math.min(WINDOW.max, Math.max(WINDOW.min, settings.windowSec + Number(button.dataset.window) * WINDOW.step)),
+  });
+}
+for (const button of document.querySelectorAll('[data-alarm-after]')) {
+  button.onclick = () => change({
+    alarmAfter: Math.min(ALARM_AFTER.max, Math.max(ALARM_AFTER.min, settings.alarmAfter + Number(button.dataset.alarmAfter))),
   });
 }
 
@@ -295,5 +352,28 @@ if (!bluetoothAvailable()) {
   showMessage('Dieser Browser kann keine Bluetooth-Geräte verbinden. Bitte in Chrome öffnen.');
   $('start-calibrate').disabled = $('start-sync').disabled = true;
 }
+// ---------- Änderungen von Claude ----------
+
+/** Holt einstellungen.json und wendet neue Änderungen an; nur zwischen den Sitzungen. Ohne Netz oder Datei: nichts. */
+async function fetchChanges() {
+  let text;
+  try {
+    const response = await fetch(`${CHANGES_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) return;
+    text = await response.text();
+  } catch { return; }
+  if (run) return;
+  const result = applyChanges(settings, text);
+  if (result.applied.length) {
+    change(result.settings);
+    showMessage(`Claude hat deine Einstellungen geändert. Rhythmus jetzt: ${settings.selected} `
+      + `(${rhythmText(selectedRhythm(settings))}), Warnton nach ${tonesText(settings.alarmAfter)}.`, 'info');
+  }
+  if (result.errors.length) {
+    showMessage(`Änderung von Claude nicht übernommen: ${result.errors.join('; ')}`);
+  }
+}
+
 navigator.serviceWorker?.register('sw.js').catch(() => {});
 show('home');
+fetchChanges();

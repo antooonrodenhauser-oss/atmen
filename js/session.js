@@ -4,7 +4,8 @@ import { learnAxis } from './axis-learner.js';
 import { BreathDetector } from './breath-detector.js';
 import { Calibrator } from './calibrator.js';
 import { Metronome } from './metronome.js';
-import { SyncMonitor } from './sync-monitor.js';
+import { pacedRhythm, validRhythm } from './rhythm.js';
+import { ALARM_AFTER, SyncMonitor } from './sync-monitor.js';
 import { dot } from './vec.js';
 
 const LEAD = 1.5;                 // Vorlauf bis zum ersten Ton
@@ -20,9 +21,10 @@ export class Session {
   /**
    * @param calibrate true: erst den eigenen Rhythmus messen
    * @param sync      true: Alarm, wenn der Atem nicht zum Takt passt
+   * @param alarmAfter so viele Töne daneben in Folge, dann kommt der Alarm
    */
-  constructor({ calibrate, sync, rhythm, windowSec, onRhythm = () => {} }) {
-    Object.assign(this, { calibrate, sync, rhythm, windowSec, onRhythm });
+  constructor({ calibrate, sync, rhythm, windowSec, alarmAfter = ALARM_AFTER.default, onRhythm = () => {} }) {
+    Object.assign(this, { calibrate, sync, rhythm, windowSec, alarmAfter, onRhythm });
     this.detector = new BreathDetector();
     this.calibrator = new Calibrator();
     this.stage = 'wait';          // 'wait' | 'learn' | 'measure' | 'pace'
@@ -31,7 +33,11 @@ export class Session {
     this.onsets = [];
     this.unsure = false;
     this.lastTime = null;
+    this.tempo = 0;               // Schritte „schneller" (positiv) oder „langsamer" (negativ), gilt nur in dieser Sitzung
   }
+
+  /** Der Rhythmus, in dem die Töne gerade kommen. */
+  get paced() { return pacedRhythm(this.rhythm, this.tempo); }
 
   get alarm() { return !!this.monitor?.alarm && this.sync; }
 
@@ -81,6 +87,30 @@ export class Session {
     if (this.monitor) this.monitor.windowSec = windowSec;
   }
 
+  /**
+   * Takt um einen Schritt schneller (+1) oder langsamer (−1). Die Töne vor `at` sind schon eingeplant; ab dort läuft
+   * der neue Takt an derselben Stelle im Atemzug weiter. Außerhalb der Grenzen oder ohne Takt: keine Änderung.
+   */
+  changeTempo(direction, at) {
+    const paced = pacedRhythm(this.rhythm, this.tempo + direction);
+    if (!this.metronome || !validRhythm(paced)) return false;
+    this.tempo += direction;
+    const old = this.metronome;
+    const sinceTone = old.position(at);
+    const elapsed = sinceTone < old.inSec
+      ? sinceTone / old.inSec * paced.inSec
+      : paced.inSec + (sinceTone - old.inSec) / old.outSec * paced.outSec;
+    this.metronome = new Metronome(at - elapsed, paced);
+    if (this.stage === 'learn') this.#restartLearning(this.lastTime ?? at);
+    this.#watch();
+    return true;
+  }
+
+  setAlarmAfter(alarmAfter) {
+    this.alarmAfter = alarmAfter;
+    if (this.monitor) this.monitor.alarmAfter = alarmAfter;
+  }
+
   /** Ein und aus sind vertauscht: Richtung umdrehen und einen damit gemessenen Rhythmus mit. */
   flip() {
     if (!this.detector.axis) return;
@@ -90,14 +120,16 @@ export class Session {
     this.onsets = [];
     if (this.measuredHere && this.stage === 'pace') {
       const { inSec, outSec } = this.rhythm;
-      this.#setRhythm({ inSec: outSec, outSec: inSec });
-      this.metronome = new Metronome(this.metronome.start + inSec, this.rhythm);
+      const pacedIn = this.metronome.inSec;
+      this.#setRhythm({ inSec: outSec, outSec: inSec }, { keepTempo: true });
+      this.metronome = new Metronome(this.metronome.start + pacedIn, this.paced);
     }
     this.#watch();
   }
 
-  #setRhythm(rhythm) {
+  #setRhythm(rhythm, { keepTempo = false } = {}) {
     this.rhythm = rhythm;
+    if (!keepTempo) this.tempo = 0;
     this.onRhythm(rhythm);
   }
 
@@ -106,7 +138,7 @@ export class Session {
     this.detector.clearAxis();
     this.calibrator.reset();
     this.measuredHere = false;
-    if (newTones) { this.metronome = new Metronome(t + LEAD, this.rhythm); this.monitor = null; }
+    if (newTones) { this.metronome = new Metronome(t + LEAD, this.paced); this.monitor = null; }
     this.#restartLearning(t);
   }
 
@@ -164,7 +196,7 @@ export class Session {
   #watch() {
     this.monitor = null;
     if (!this.sync || this.stage !== 'pace') return;
-    this.monitor = new SyncMonitor(this.metronome, this.windowSec);
+    this.monitor = new SyncMonitor(this.metronome, this.windowSec, this.alarmAfter);
     this.monitor.next = Math.max(1, this.monitor.cycleOf(this.lastTime) + 1);
   }
 }

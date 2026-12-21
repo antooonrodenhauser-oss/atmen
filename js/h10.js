@@ -7,6 +7,12 @@ import {
 const CONNECT_TIMEOUT = 20_000;
 const SILENCE_TIMEOUT = 6_000;     // verbunden, aber so lange keine Daten: neu verbinden
 const RETRY_PAUSE = 2_000;
+// Am PC (Windows/Intel-Bluetooth) nimmt die H10 den Startbefehl an, schickt aber keine Messdaten (siehe Bericht zu
+// Auftrag 2). Dort wird nach so vielen Versuchen aufgegeben, die verbunden haben, aber nichts geliefert.
+export const PC_SILENT_TRIES = 3;
+
+/** Versuche in Folge, die die H10 erreicht, aber keine Messdaten bekommen haben. Ein nicht erreichbarer Gurt zählt nicht. */
+export const countSilent = (silent, { reached, gotData }) => (gotData ? 0 : reached ? silent + 1 : silent);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const withTimeout = (promise, ms, text) =>
@@ -35,9 +41,10 @@ export class H10 {
   /**
    * @param onFrame (frame, ankunft in Sekunden)
    * @param onState ('connecting' | 'streaming', Fehlertext oder null)
+   * @param onGiveUp nach giveUpAfter stummen Versuchen in Folge; danach versucht die H10 nichts mehr
    */
-  constructor(device, { onFrame, onState }) {
-    Object.assign(this, { device, onFrame, onState });
+  constructor(device, { onFrame, onState, onGiveUp = () => {} }, { giveUpAfter = Infinity } = {}) {
+    Object.assign(this, { device, onFrame, onState, onGiveUp, giveUpAfter });
     this.wanted = true;
     this.error = null;
     this.leave = () => this.stop();
@@ -46,8 +53,10 @@ export class H10 {
   }
 
   async #run() {
+    let silent = 0;
     while (this.wanted) {
       this.onState('connecting', this.error);
+      this.attempt = { reached: false, gotData: false };
       try {
         await this.#stream();
         this.error = null;
@@ -56,6 +65,12 @@ export class H10 {
         this.error = e.message;
       }
       await this.#release();
+      silent = countSilent(silent, this.attempt);
+      if (this.wanted && silent >= this.giveUpAfter) {
+        this.stop();
+        this.onGiveUp();
+        return;
+      }
       if (this.wanted) await sleep(RETRY_PAUSE);
     }
   }
@@ -70,6 +85,7 @@ export class H10 {
     this.control = await service.getCharacteristic(PMD_CONTROL);
     const data = await service.getCharacteristic(PMD_DATA);
     if (!this.wanted) return;
+    this.attempt.reached = true;
 
     let lastData = performance.now();
     let broken = null;
@@ -78,6 +94,7 @@ export class H10 {
       try {
         const frame = parseAccFrame(event.target.value);
         if (!frame || !this.wanted) return;
+        this.attempt.gotData = true;
         this.onState('streaming', null);
         this.onFrame(frame, lastData / 1000);
       } catch (e) { broken = e; }
