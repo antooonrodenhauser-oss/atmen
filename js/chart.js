@@ -1,7 +1,8 @@
 // Live-Anzeige: Atemkurve, erkannte Wendepunkte und Takt.
 const PAST = 24;
 const FUTURE = 4;
-const COLORS = { in: '#7fd1ff', out: '#ffb86b', curve: '#e8edf2', grid: '#2b3440', hit: '#7ee2a0', miss: '#ff7a7a' };
+// Nur Rottöne (für nachts); ein und aus unterscheiden sich auch durch Form und Strich, ✓ und ✗ durch das Zeichen.
+const COLORS = { in: '#d84010', out: '#8a2500', curve: '#b83000', grid: '#5c1a00', hit: '#8a2500', miss: '#d84010' };
 
 /**
  * @param curve    [{ t, s }], @param onsets [{ kind, time }], @param tones [{ kind, time }]
@@ -22,7 +23,7 @@ export function drawChart(canvas, { now, curve, onsets, tones, verdicts, windowS
 
   for (const tone of tones.filter(visible)) {
     if (tone.kind === 'in' && windowSec) {
-      g.fillStyle = 'rgba(127, 209, 255, 0.13)';
+      g.fillStyle = 'rgba(216, 64, 16, 0.16)';
       g.fillRect(x(tone.time - windowSec), 0, x(tone.time + windowSec) - x(tone.time - windowSec), h);
     }
     g.strokeStyle = COLORS[tone.kind];

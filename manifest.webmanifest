@@ -2,11 +2,13 @@
   "name": "Atmen",
   "short_name": "Atmen",
   "lang": "de",
-  "start_url": "./",
+  "id": "/atmen/",
+  "start_url": "./?start",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "portrait",
-  "background_color": "#0b0f14",
-  "theme_color": "#0b0f14",
+  "launch_handler": { "client_mode": ["focus-existing", "auto"] },
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

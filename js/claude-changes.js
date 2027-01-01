@@ -2,9 +2,8 @@
 // Claude sieht nicht, was auf dem Handy eingestellt ist. Darum enthält die Datei nur Änderungen: Jede wird genau
 // einmal angewendet (gemerkt an ihrem „stand") und lässt alles, was sie nicht nennt, wie es ist.
 import { SOUNDS } from './sound.js';
-import {
-  cleanName, makeRhythm, putRhythm, rememberApplied, validAlarmAfter, validName, validSound, validVolume, validWindow,
-} from './settings.js';
+import { arrange, cleanName, makeRhythm, selectedRhythm, validName, withRhythm } from './rhythm-list.js';
+import { rememberApplied, validAlarmAfter, validSound, validVolume, validWindow } from './settings.js';
 import { ALARM_AFTER } from './sync-monitor.js';
 import { LIMITS } from './rhythm.js';
 
@@ -79,25 +78,22 @@ export function stampChanges(text, now = new Date()) {
 
 /** Eine Änderung auf die Einstellungen anwenden: erst löschen, dann anlegen/ersetzen, dann auswählen. */
 function applyOne(settings, change) {
-  let rhythms = settings.rhythms;
+  const before = selectedRhythm(settings).name;
+  let { rhythms } = settings;
   if (change.loeschen) rhythms = rhythms.filter((r) => !change.loeschen.map(cleanName).includes(r.name));
-  for (const r of change.rhythmen ?? []) rhythms = putRhythm(rhythms, makeRhythm(r.name, r.ein, r.aus));
+  for (const r of change.rhythmen ?? []) rhythms = withRhythm(rhythms, makeRhythm(r.name, r.ein, r.aus));
   if (!rhythms.length) return { error: 'danach wäre kein Rhythmus mehr übrig' };
-  let selected = rhythms.some((r) => r.name === settings.selected) ? settings.selected : rhythms[0].name;
-  if (change.gewaehlt !== undefined) {
-    selected = cleanName(change.gewaehlt);
-    if (!rhythms.some((r) => r.name === selected)) return { error: `den Rhythmus „${selected}" gibt es nicht` };
-  }
+  const wanted = change.gewaehlt === undefined ? before : cleanName(change.gewaehlt);
+  const chosen = rhythms.find((r) => r.name === wanted);
+  if (change.gewaehlt !== undefined && !chosen) return { error: `den Rhythmus „${wanted}" gibt es nicht` };
   return {
-    settings: {
+    settings: arrange({
       ...settings,
-      rhythms,
-      selected,
       alarmAfter: change.warnenNach ?? settings.alarmAfter,
       windowSec: change.fenster ?? settings.windowSec,
       volume: change.lautstaerke ?? settings.volume,
       sound: change.ton ?? settings.sound,
-    },
+    }, rhythms, chosen),
   };
 }
 

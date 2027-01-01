@@ -1,8 +1,10 @@
 // Verbindet Bedienung, Gurt, Sitzung, Töne und Anzeige.
+import { BreathingScreen } from './breathing-screen.js';
 import { keepAwake, letSleep, mayFallAsleep } from './awake.js';
 import { BREATHS } from './calibrator.js';
 import { drawChart } from './chart.js';
 import { DemoBelt } from './demo-belt.js';
+import { ask } from './dialog.js';
 import { H10, PC_SILENT_TRIES, bluetoothAvailable, findDevice } from './h10.js';
 import { ACC_RATE_HZ } from './pmd.js';
 import { Recorder } from './recorder.js';
@@ -10,13 +12,12 @@ import { Resampler } from './resampler.js';
 import { Session } from './session.js';
 import { SOUNDS, Sound } from './sound.js';
 import { FILE as CHANGES_FILE, applyChanges } from './claude-changes.js';
-import { stepRhythm } from './rhythm.js';
+import { watchLaunches } from './launch.js';
 import {
-  MEASURED, WINDOW, freeName, loadSettings, makeRhythm, putRhythm, rememberTapped, removeRhythm, renameRhythm,
-  saveSettings, selectedRhythm, tapStartRhythm,
-} from './settings.js';
+  MEASURED, TAPPED, addRhythm, remember, removeSelected, renameSelected, selectedRhythm, stepSelected,
+} from './rhythm-list.js';
+import { MINUTES, WINDOW, loadSettings, saveSettings, validMinutes } from './settings.js';
 import { ALARM_AFTER } from './sync-monitor.js';
-import { TapScreen } from './tap-screen.js';
 
 const $ = (id) => document.getElementById(id);
 const seconds = () => performance.now() / 1000;
@@ -25,6 +26,7 @@ const german = (x, digits = 1) => x.toFixed(digits).replace('.', ',');
 const TICK = 100;
 const AHEAD_VISIBLE = 0.5;         // so weit im Voraus werden Töne eingeplant
 const AHEAD_HIDDEN = 2.5;          // im Hintergrund weckt Chrome die Seite nur noch einmal pro Sekunde
+const CHANGES_PATIENCE = 500;      // ms, so lange wartet der Sofortstart auf Änderungen von Claude
 const LOST_AFTER = 4;              // Sekunden ohne Daten, bis der Warnton kommt
 const ON_PC = /Windows/.test(navigator.userAgent);
 const PC_NO_DATA = 'Am PC liefert die H10 derzeit keine Messdaten. Das ist ein Problem von Windows, '
@@ -32,7 +34,7 @@ const PC_NO_DATA = 'Am PC liefert die H10 derzeit keine Messdaten. Das ist ein P
 
 const settings = loadSettings();
 let run = null;                    // laufende Sitzung mit Gurt
-let tapping = null;                // laufender Tipp-Modus
+let breathing = null;              // laufendes Atmen ohne Gurt
 let recorder = null;               // Messwerte der letzten Sitzung
 
 function change(values) {
@@ -52,28 +54,38 @@ function newSound() {
   return sound;
 }
 
-// ---------- Tipp-Modus ----------
+// ---------- Atmen ----------
 
-function startTapping() {
-  if (run || tapping) return;
-  show('tap');
-  tapping = new TapScreen($('tap'), {
-    rhythm: tapStartRhythm(settings),
+function startBreathing() {
+  if (run || breathing) return;
+  show('breathing');
+  breathing = new BreathingScreen($('breathing'), {
+    rhythm: selectedRhythm(settings),
+    minutes: settings.minutes,
     sound: newSound(),
     formatRhythm: rhythmText,
-    onRhythm: (rhythm) => change({ rhythms: rememberTapped(settings.rhythms, rhythm) }),
-    onEnd: () => {
-      tapping = null;
+    onRhythm: (rhythm) => change(remember(settings, TAPPED, rhythm)),
+    onClose: () => {
+      breathing = null;
       show('home');
       fetchChanges();
     },
   });
 }
 
+/** Öffnen über das Symbol: sofort atmen. Änderungen von Claude gelten schon dafür, wenn sie rasch genug da sind. */
+async function startFromIcon() {
+  breathing?.dismiss();            // schwarzer Bildschirm, weil die Zeit vom letzten Mal um ist
+  if (run || breathing) return;
+  show('breathing');
+  await Promise.race([fetchChanges(), new Promise((done) => setTimeout(done, CHANGES_PATIENCE))]);
+  startBreathing();
+}
+
 // ---------- Sitzung mit Gurt ----------
 
 async function start(mode, { demo = false } = {}) {
-  if (run || tapping) return;
+  if (run || breathing) return;
   showMessage('');
   const sound = newSound();
   let device = null;
@@ -83,6 +95,7 @@ async function start(mode, { demo = false } = {}) {
       if (e.name !== 'NotFoundError') showMessage(`Bluetooth geht gerade nicht: ${e.message}`);
       return;
     }
+    if (run || breathing) { sound.close(); return; }   // inzwischen über das Symbol gestartet
   }
   const session = new Session({
     calibrate: mode === 'calibrate',
@@ -91,8 +104,7 @@ async function start(mode, { demo = false } = {}) {
     windowSec: settings.windowSec,
     alarmAfter: settings.alarmAfter,
     onRhythm: (rhythm) => {
-      const measured = makeRhythm(MEASURED, rhythm.inSec, rhythm.outSec);
-      if (measured) change({ rhythms: putRhythm(settings.rhythms, measured), selected: MEASURED });
+      change(remember(settings, MEASURED, rhythm, { select: true }));
       recorder.event(session.lastTime, `rhythmus ${rhythm.inSec.toFixed(2)}/${rhythm.outSec.toFixed(2)}`);
     },
   });
@@ -180,8 +192,7 @@ document.addEventListener('visibilitychange', () => {
 function show(screen) {
   $('home').hidden = screen !== 'home';
   $('session').hidden = screen !== 'session';
-  $('tap').hidden = screen !== 'tap';
-  document.querySelector('meta[name="theme-color"]').content = screen === 'tap' ? '#000000' : '#0b0f14';
+  $('breathing').hidden = screen !== 'breathing';
   $('save').hidden = !recorder?.rows.length;
   scrollTo(0, 0);
   renderSettings();
@@ -261,8 +272,11 @@ function draw() {
 }
 
 function renderSettings() {
-  const { rhythms, selected, windowSec, alarmAfter, volume, sound } = settings;
+  const { rhythms, selected, windowSec, alarmAfter, volume, sound, minutes } = settings;
   const rhythm = selectedRhythm(settings);
+  $('start-info').textContent = `${selected} · ${minutes === 1 ? '1 Minute' : `${minutes} Minuten`}`;
+  for (const button of $('minutes').children) button.ariaPressed = String(Number(button.dataset.minutes) === minutes);
+  $('minutes-own').value = minutes;
   $('rhythms').replaceChildren(...rhythms.map(({ name }) => {
     const button = document.createElement('button');
     button.textContent = name;
@@ -292,6 +306,18 @@ for (const [id, { name }] of Object.entries(SOUNDS)) {
   $('sounds').append(button);
 }
 
+for (const minutes of MINUTES.choices) {
+  const button = document.createElement('button');
+  button.textContent = minutes;
+  button.dataset.minutes = minutes;
+  button.onclick = () => change({ minutes });
+  $('minutes').append(button);
+}
+$('minutes-own').onchange = () => {
+  const minutes = Number($('minutes-own').value);
+  change(validMinutes(minutes) ? { minutes } : {});    // Ungültiges: zurück auf die bisherige Zahl
+};
+
 let previewSound = null;
 /** Spielt einmal ein und aus, im Alarm-Fall auch den Alarm. */
 function preview(alarm = false) {
@@ -303,7 +329,7 @@ function preview(alarm = false) {
   previewSound.play({ kind: 'out', time: seconds() + 1.65, alarm });
 }
 
-$('start-tap').onclick = startTapping;
+$('start').onclick = startBreathing;
 $('start-calibrate').onclick = () => start('calibrate');
 $('start-sync').onclick = () => start('sync');
 $('demo').onclick = () => start('sync', { demo: true });
@@ -328,22 +354,15 @@ for (const slider of document.querySelectorAll('.volume')) {
   slider.oninput = () => change({ volume: Number(slider.value) });
 }
 for (const button of document.querySelectorAll('[data-rhythm]')) {
-  button.onclick = () => {
-    const rhythm = selectedRhythm(settings);
-    change({ rhythms: putRhythm(settings.rhythms, stepRhythm(rhythm, button.dataset.rhythm, Number(button.dataset.step))) });
-  };
+  button.onclick = () => change(stepSelected(settings, button.dataset.rhythm, Number(button.dataset.step)));
 }
-$('rhythm-new').onclick = () => {
-  const { inSec, outSec } = selectedRhythm(settings);
-  const name = freeName(settings.rhythms);
-  change({ rhythms: putRhythm(settings.rhythms, { name, inSec, outSec }), selected: name });
+$('rhythm-new').onclick = () => change(addRhythm(settings));
+$('rhythm-rename').onclick = async () => {
+  const name = await ask('Neuer Name für den Rhythmus:', { ok: 'Umbenennen', value: settings.selected });
+  if (name !== null) change(renameSelected(settings, name));
 };
-$('rhythm-rename').onclick = () => {
-  const name = prompt('Neuer Name für den Rhythmus:', settings.selected);
-  if (name !== null) change(renameRhythm(settings, settings.selected, name));
-};
-$('rhythm-delete').onclick = () => {
-  if (confirm(`Rhythmus „${settings.selected}" löschen?`)) change(removeRhythm(settings, settings.selected));
+$('rhythm-delete').onclick = async () => {
+  if (await ask(`Rhythmus „${settings.selected}“ löschen?`, { ok: 'Löschen' }) !== null) change(removeSelected(settings));
 };
 $('slower').onclick = () => run.session.changeTempo(-1, Math.max(run.scheduledUntil, seconds()));
 $('faster').onclick = () => run.session.changeTempo(1, Math.max(run.scheduledUntil, seconds()));
@@ -367,21 +386,22 @@ $('save').onclick = () => {
 };
 
 if (!bluetoothAvailable()) {
-  showMessage('Dieser Browser kann keine Bluetooth-Geräte verbinden. „Tippen“ geht trotzdem; für Sync und Kalibrieren bitte Chrome nehmen.');
+  $('no-bluetooth').hidden = false;
   $('start-calibrate').disabled = $('start-sync').disabled = true;
 }
+
 // ---------- Änderungen von Claude ----------
 
 /** Holt einstellungen.json und wendet neue Änderungen an; nur zwischen den Sitzungen. Ohne Netz oder Datei: nichts. */
 async function fetchChanges() {
-  if (run || tapping) return;
+  if (run || breathing) return;
   let text;
   try {
     const response = await fetch(`${CHANGES_FILE}?t=${Date.now()}`, { cache: 'no-store' });
     if (!response.ok) return;
     text = await response.text();
   } catch { return; }
-  if (run || tapping) return;
+  if (run || breathing) return;
   const result = applyChanges(settings, text);
   if (result.applied.length) {
     change(result.settings);
@@ -395,4 +415,5 @@ async function fetchChanges() {
 
 navigator.serviceWorker?.register('sw.js').catch(() => {});
 show('home');
+watchLaunches(startFromIcon);
 fetchChanges();

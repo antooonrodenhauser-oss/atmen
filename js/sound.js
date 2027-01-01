@@ -23,15 +23,29 @@ export const SOUNDS = {
 };
 
 export class Sound {
-  /** Muss direkt aus einem Tippen heraus entstehen, sonst bleibt der Browser stumm. */
+  /** Ohne Tippen gibt der Browser den Ton vielleicht nicht frei; dann wartet er auf resume() aus einer Berührung. */
   constructor() {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
     this.master = this.ctx.createGain();
     const limiter = this.ctx.createDynamicsCompressor();
     limiter.threshold.value = -3;
     limiter.ratio.value = 12;
-    this.master.connect(limiter).connect(this.ctx.destination);
+    this.gate = this.ctx.createGain();
+    this.master.connect(limiter).connect(this.gate).connect(this.ctx.destination);
     this.resume();
+  }
+
+  get running() { return this.ctx.state === 'running'; }
+
+  /** Ruft f auf, sobald die Tonausgabe läuft (jetzt oder später), höchstens einmal. */
+  whenRunning(f) {
+    if (this.running) { f(); return; }
+    const check = () => {
+      if (!this.running) return;
+      this.ctx.removeEventListener('statechange', check);
+      f();
+    };
+    this.ctx.addEventListener('statechange', check);
   }
 
   resume() { if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); }
@@ -74,6 +88,14 @@ export class Sound {
       get drift() { return toContext() - at; },
       cancel() { for (const osc of notes) osc.stop(); },
     };
+  }
+
+  /** Ab diesem Zeitpunkt ist Ruhe, auch mitten in einem Ton und auch, wenn die Seite dann gerade schläft. */
+  silenceFrom(time) {
+    const { gain } = this.gate;
+    gain.cancelScheduledValues(0);
+    gain.setValueAtTime(1, this.ctx.currentTime);
+    gain.setValueAtTime(0, Math.max(this.ctx.currentTime, this.#toContext(time)));
   }
 
   /**
