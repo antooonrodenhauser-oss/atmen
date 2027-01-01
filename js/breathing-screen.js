@@ -175,7 +175,8 @@ export class BreathingScreen {
   }
 
   async #fullscreen() {
-    if (document.fullscreenElement) return;
+    // Die installierte App füllt den Bildschirm schon (Manifest); hier nochmal zeigte Chrome nur einen hellen Hinweis.
+    if (matchMedia('(display-mode: fullscreen)').matches) return;
     try {
       await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       if (this.stage === 'zu') { document.exitFullscreen().catch(() => {}); return; }
