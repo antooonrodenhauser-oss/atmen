@@ -50,16 +50,41 @@ export class Sound {
     return Math.abs(exact - plain) < 1 ? exact : plain;
   }
 
-  /** @param tone { kind: 'in'|'out', time (Uhr des Handys, Sekunden), alarm } */
+  /**
+   * Plant einen Ton ein.
+   * @param tone { kind: 'in'|'out', time (Uhr des Handys, Sekunden), alarm }
+   * @returns Griff { started, drift, cancel() }, oder null, wenn der Ton zu spät käme. cancel() nimmt ihn zurück, solange
+   *   er nicht begonnen hat; drift = um wie viele Sekunden er inzwischen falsch läge.
+   */
   play({ kind, time, alarm }) {
     const at = this.#toContext(time);
-    if (at < this.ctx.currentTime - TOO_LATE) return;
-    const start = Math.max(at, this.ctx.currentTime);
-    if (!alarm) return this.#strike(PITCH[kind], start, NORMAL, kind === 'in');
-    for (const gap of [0, 0.22]) {
-      this.#strike(PITCH[kind], start + gap, ALARM, kind === 'in');
-      this.#note(PITCH[kind] * 2, start + gap, 0.35, { attack: 0.005, hold: 0.05, release: 0.25, wave: 'sawtooth', glide: 1 });
+    const { ctx } = this;
+    if (at < ctx.currentTime - TOO_LATE) return null;
+    const start = Math.max(at, ctx.currentTime);
+    const notes = [];
+    for (const gap of alarm ? [0, 0.22] : [0]) {
+      notes.push(...this.#strike(PITCH[kind], start + gap, alarm ? ALARM : NORMAL, kind === 'in'));
+      if (alarm) {
+        notes.push(this.#note(PITCH[kind] * 2, start + gap, 0.35, { attack: 0.005, hold: 0.05, release: 0.25, wave: 'sawtooth', glide: 1 }));
+      }
     }
+    const toContext = () => this.#toContext(time);
+    return {
+      get started() { return ctx.currentTime >= start; },
+      get drift() { return toContext() - at; },
+      cancel() { for (const osc of notes) osc.stop(); },
+    };
+  }
+
+  /**
+   * Gibt dauernd ein unhörbar kleines Signal aus (unter der Auflösung des Lautsprechers). Damit gilt die Seite für Chrome
+   * auch zwischen den Tönen als „spielt Ton" und wird bei ausgeschaltetem Bildschirm möglichst nicht angehalten.
+   */
+  stayAudible() {
+    const source = this.ctx.createConstantSource();
+    source.offset.value = 1e-5;
+    source.connect(this.ctx.destination);
+    source.start();
   }
 
   /** Zwei tiefe kurze Töne: Verbindung zum Gurt weg. */
@@ -73,9 +98,8 @@ export class Sound {
   #strike(pitch, at, gain, rising) {
     const { partials, glide, ...shape } = this.voice;
     const total = partials.reduce((s, [, g]) => s + g, 0);
-    for (const [factor, g] of partials) {
-      this.#note(pitch * factor, at, (gain * g) / total, { ...shape, glide: rising ? glide : 1 / glide });
-    }
+    return partials.map(([factor, g]) =>
+      this.#note(pitch * factor, at, (gain * g) / total, { ...shape, glide: rising ? glide : 1 / glide }));
   }
 
   #note(frequency, at, gain, { attack, hold, release, wave, glide }) {
@@ -92,6 +116,7 @@ export class Sound {
     osc.connect(env).connect(this.master);
     osc.start(at);
     osc.stop(end + 0.05);
+    return osc;
   }
 
   close() { return this.ctx.close(); }

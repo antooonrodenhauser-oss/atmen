@@ -1,4 +1,5 @@
 // Verbindet Bedienung, Gurt, Sitzung, Töne und Anzeige.
+import { keepAwake, letSleep, mayFallAsleep } from './awake.js';
 import { BREATHS } from './calibrator.js';
 import { drawChart } from './chart.js';
 import { DemoBelt } from './demo-belt.js';
@@ -11,10 +12,11 @@ import { SOUNDS, Sound } from './sound.js';
 import { FILE as CHANGES_FILE, applyChanges } from './claude-changes.js';
 import { stepRhythm } from './rhythm.js';
 import {
-  MEASURED, WINDOW, freeName, loadSettings, makeRhythm, putRhythm, removeRhythm, renameRhythm, saveSettings,
-  selectedRhythm,
+  MEASURED, WINDOW, freeName, loadSettings, makeRhythm, putRhythm, rememberTapped, removeRhythm, renameRhythm,
+  saveSettings, selectedRhythm, tapStartRhythm,
 } from './settings.js';
 import { ALARM_AFTER } from './sync-monitor.js';
+import { TapScreen } from './tap-screen.js';
 
 const $ = (id) => document.getElementById(id);
 const seconds = () => performance.now() / 1000;
@@ -29,7 +31,8 @@ const PC_NO_DATA = 'Am PC liefert die H10 derzeit keine Messdaten. Das ist ein P
   + 'nicht von dir oder dem Gurt. Bitte nimm vorerst das Handy.';
 
 const settings = loadSettings();
-let run = null;                    // laufende Sitzung
+let run = null;                    // laufende Sitzung mit Gurt
+let tapping = null;                // laufender Tipp-Modus
 let recorder = null;               // Messwerte der letzten Sitzung
 
 function change(values) {
@@ -42,14 +45,37 @@ function change(values) {
   renderSettings();
 }
 
-// ---------- Sitzung ----------
-
-async function start(mode, { demo = false } = {}) {
-  if (run) return;
-  showMessage('');
+function newSound() {
   const sound = new Sound();
   sound.setVolume(settings.volume);
   sound.setVoice(settings.sound);
+  return sound;
+}
+
+// ---------- Tipp-Modus ----------
+
+function startTapping() {
+  if (run || tapping) return;
+  show('tap');
+  tapping = new TapScreen($('tap'), {
+    rhythm: tapStartRhythm(settings),
+    sound: newSound(),
+    formatRhythm: rhythmText,
+    onRhythm: (rhythm) => change({ rhythms: rememberTapped(settings.rhythms, rhythm) }),
+    onEnd: () => {
+      tapping = null;
+      show('home');
+      fetchChanges();
+    },
+  });
+}
+
+// ---------- Sitzung mit Gurt ----------
+
+async function start(mode, { demo = false } = {}) {
+  if (run || tapping) return;
+  showMessage('');
+  const sound = newSound();
   let device = null;
   if (!demo) {
     try { device = await findDevice(); } catch (e) {
@@ -137,26 +163,15 @@ function stop() {
   clearInterval(run.timer);
   run.belt.stop();
   run.sound.close();
-  run.wakeLock?.release().catch(() => {});
+  letSleep();
   run = null;
   show('home');
   fetchChanges();
 }
 
-async function keepAwake() {
-  if (!run || document.hidden) return;
-  const mine = run;
-  try {
-    const lock = await navigator.wakeLock.request('screen');
-    if (run === mine) mine.wakeLock = lock; else lock.release();
-    mine.awake = true;
-  } catch { mine.awake = false; }
-}
-
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (!run) fetchChanges();
-  keepAwake();
+  fetchChanges();
   run?.sound.resume();
 });
 
@@ -165,6 +180,8 @@ document.addEventListener('visibilitychange', () => {
 function show(screen) {
   $('home').hidden = screen !== 'home';
   $('session').hidden = screen !== 'session';
+  $('tap').hidden = screen !== 'tap';
+  document.querySelector('meta[name="theme-color"]').content = screen === 'tap' ? '#000000' : '#0b0f14';
   $('save').hidden = !recorder?.rows.length;
   scrollTo(0, 0);
   renderSettings();
@@ -224,7 +241,7 @@ function renderSession(now) {
   $('choose').hidden = run.demo || now - run.lastData < 15;
   $('astray').hidden = !run.demo;
   $('astray').textContent = run.belt.astray ? 'Wieder im Takt atmen' : 'Abschweifen nachstellen';
-  $('awake-note').hidden = run.awake !== false;
+  $('awake-note').hidden = !mayFallAsleep();
 }
 
 function draw() {
@@ -286,6 +303,7 @@ function preview(alarm = false) {
   previewSound.play({ kind: 'out', time: seconds() + 1.65, alarm });
 }
 
+$('start-tap').onclick = startTapping;
 $('start-calibrate').onclick = () => start('calibrate');
 $('start-sync').onclick = () => start('sync');
 $('demo').onclick = () => start('sync', { demo: true });
@@ -349,20 +367,21 @@ $('save').onclick = () => {
 };
 
 if (!bluetoothAvailable()) {
-  showMessage('Dieser Browser kann keine Bluetooth-Geräte verbinden. Bitte in Chrome öffnen.');
+  showMessage('Dieser Browser kann keine Bluetooth-Geräte verbinden. „Tippen“ geht trotzdem; für Sync und Kalibrieren bitte Chrome nehmen.');
   $('start-calibrate').disabled = $('start-sync').disabled = true;
 }
 // ---------- Änderungen von Claude ----------
 
 /** Holt einstellungen.json und wendet neue Änderungen an; nur zwischen den Sitzungen. Ohne Netz oder Datei: nichts. */
 async function fetchChanges() {
+  if (run || tapping) return;
   let text;
   try {
     const response = await fetch(`${CHANGES_FILE}?t=${Date.now()}`, { cache: 'no-store' });
     if (!response.ok) return;
     text = await response.text();
   } catch { return; }
-  if (run) return;
+  if (run || tapping) return;
   const result = applyChanges(settings, text);
   if (result.applied.length) {
     change(result.settings);

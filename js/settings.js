@@ -7,6 +7,7 @@ const KEY = 'guided-breathing';
 export const WINDOW = { min: 0.5, max: 2, step: 0.25 };
 export const NAME_MAX = 30;
 export const MEASURED = 'Gemessen';           // Name des Rhythmus, den „Kalibrieren" misst
+export const TAPPED = 'Getippt';              // Name des Rhythmus aus dem Tipp-Modus
 const APPLIED_KEEP = 200;                     // so viele angewendete Änderungen von Claude werden gemerkt (Datei: höchstens 50)
 
 export const DEFAULTS = {
@@ -67,6 +68,15 @@ export const saveSettings = (settings) => localStorage.setItem(KEY, JSON.stringi
 
 export const selectedRhythm = (settings) =>
   settings.rhythms.find((r) => r.name === settings.selected) ?? settings.rhythms[0];
+
+/** Womit der Tipp-Modus beginnt: der dort zuletzt benutzte Rhythmus, beim ersten Mal der ausgewählte. */
+export const tapStartRhythm = (settings) => settings.rhythms.find((r) => r.name === TAPPED) ?? selectedRhythm(settings);
+
+/** Merkt sich den Rhythmus des Tipp-Modus; die Auswahl für Sync bleibt. Liefert die neue Liste. */
+export function rememberTapped(rhythms, { inSec, outSec }) {
+  const tapped = makeRhythm(TAPPED, inSec, outSec);
+  return tapped ? putRhythm(rhythms, tapped) : rhythms;
+}
 
 /** Legt einen Rhythmus an oder ersetzt den mit demselben Namen (an seiner Stelle). */
 export function putRhythm(rhythms, rhythm) {

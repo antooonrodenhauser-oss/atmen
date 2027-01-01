@@ -15,7 +15,8 @@
     <h1>Atmen</h1>
     <p id="message" class="message" role="alert" hidden></p>
 
-    <button id="start-sync" class="big primary"><b>Sync</b><span>Töne geben den Takt, Alarm beim Abschweifen</span></button>
+    <button id="start-tap" class="big primary"><b>Tippen</b><span>Deinen Rhythmus vortippen, ohne Gurt</span></button>
+    <button id="start-sync" class="big"><b>Sync</b><span>Töne geben den Takt, Alarm beim Abschweifen</span></button>
     <button id="start-calibrate" class="big"><b>Kalibrieren</b><span>Deinen Rhythmus messen, dann Töne darin</span></button>
 
     <section>
@@ -74,6 +75,8 @@
     <p id="awake-note" class="note" hidden>Der Bildschirm kann ausgehen; dann stoppen die Töne womöglich. Energiesparmodus aus?</p>
     <button id="stop" class="big stop"><b>Stopp</b></button>
   </main>
+
+  <div id="tap" hidden></div>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
