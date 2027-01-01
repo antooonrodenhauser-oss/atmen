@@ -11,6 +11,7 @@ const FEEDBACK = 1200;
 const SOUND_PATIENCE = 700;        // ms, bis der Hinweis kommt, dass der Ton eine Berührung braucht
 const VOLUME_PATIENCE = 500;       // ms, so lange wartet der erste Ton darauf, dass die Lautstärke gesetzt ist
 const MORE_TIME = 5 * 60;
+const DARK_AFTER = 60;             // Sekunden ohne Berührung, bis es von selbst dunkel wird
 const JUST_NOW = 3;                // ist die Zeit schon länger um, hat Anton das Handy womöglich gerade wieder eingeschaltet
 const SLEPT = 2;                   // ab so vielen Sekunden Unterschied zwischen den Uhren hat das Handy geschlafen
 const seconds = () => performance.now() / 1000;
@@ -68,6 +69,7 @@ export class BreathingScreen {
     this.clockGap = clockGap();
     keepAwake();
     this.sound.stayAudible();
+    this.#darkSoon();
     if (this.running) this.session.resume(this.running, this.clockGap, seconds());
     else this.session.start(seconds(), this.minutes * 60);
     this.#tick();
@@ -96,6 +98,7 @@ export class BreathingScreen {
 
   #stop({ screenOff = false } = {}) {
     clearTimeout(this.timer);
+    clearTimeout(this.darkTimer);
     clearTimeout(this.feedbackTimer);
     clearRunning();
     this.sound.close();
@@ -135,6 +138,12 @@ export class BreathingScreen {
     this.root.toggleAttribute('data-dark', dark);
   }
 
+  /** Zählt die Zeit bis zum Dunkelwerden von vorn. */
+  #darkSoon() {
+    clearTimeout(this.darkTimer);
+    if (this.stage === 'läuft' && !this.dark) this.darkTimer = setTimeout(() => this.#setDark(true), DARK_AFTER * 1000);
+  }
+
   #act({ gesture, area, time }) {
     if (this.stage === 'läuft') {
       this.sound.resume();
@@ -160,10 +169,12 @@ export class BreathingScreen {
     on('pointerdown', (e) => {
       if (e.button !== 0) return;
       this.root.setPointerCapture(e.pointerId);
+      clearTimeout(this.darkTimer);                    // nie dunkel, solange ein Finger liegt
       gestures.down(e.pointerId, this.#areaAt(e.target), e.timeStamp / 1000);
     });
-    on('pointerup', (e) => gestures.up(e.pointerId, e.timeStamp / 1000));
-    on('pointercancel', (e) => gestures.cancel(e.pointerId, e.timeStamp / 1000));
+    const lifted = () => { if (!gestures.touch) this.#darkSoon(); };
+    on('pointerup', (e) => { gestures.up(e.pointerId, e.timeStamp / 1000); lifted(); });
+    on('pointercancel', (e) => { gestures.cancel(e.pointerId, e.timeStamp / 1000); lifted(); });
     // Kein Menü, kein Markieren, kein Scrollen, kein nachgereichter Klick auf das Menü.
     on('contextmenu', (e) => e.preventDefault());
     for (const type of ['touchstart', 'touchmove']) on(type, (e) => e.preventDefault(), { passive: false });
