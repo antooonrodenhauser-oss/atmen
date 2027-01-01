@@ -4,6 +4,7 @@ import { keepAwake, letSleep, mayFallAsleep } from './awake.js';
 import { AREAS, EVERYWHERE, READOUTS } from './breathing-controls.js';
 import { BreathingSession } from './breathing-session.js';
 import { Gestures } from './gestures.js';
+import { clearRunning, saveRunning } from './running.js';
 
 const TICK = 1;
 const FEEDBACK = 1200;
@@ -20,9 +21,10 @@ export class BreathingScreen {
    * @param root leeres Element, das den ganzen Bildschirm füllt
    * @param onClose Anton will zurück ins Menü
    * @param formatRhythm Rhythmus → Text
+   * @param running laufende Sitzung einer früheren Seite, die fortgeführt werden soll (aus running.js), oder null
    */
-  constructor(root, { rhythm, minutes, sound, onRhythm, onClose, formatRhythm }) {
-    Object.assign(this, { root, minutes, sound, onClose, formatRhythm });
+  constructor(root, { rhythm, minutes, sound, onRhythm, onClose, formatRhythm, running = null }) {
+    Object.assign(this, { root, minutes, sound, onClose, formatRhythm, running });
     this.session = new BreathingSession({ rhythm, sound, onRhythm });
     this.stage = 'wartet';         // 'wartet' | 'läuft' | 'zuEnde' | 'zu'
     this.dark = false;
@@ -52,7 +54,8 @@ export class BreathingScreen {
     this.clockGap = clockGap();
     keepAwake();
     this.sound.stayAudible();
-    this.session.start(seconds(), this.minutes * 60);
+    if (this.running) this.session.resume(this.running, this.clockGap, seconds());
+    else this.session.start(seconds(), this.minutes * 60);
     this.#tick();
   }
 
@@ -65,6 +68,7 @@ export class BreathingScreen {
     const now = seconds();
     this.session.tick(now, slept > SLEPT ? slept : 0);
     if (this.session.isOver(now)) { this.#timeIsUp(); return; }
+    saveRunning(this.session.snapshot(gap));
     this.timer = setTimeout(() => this.#tick(), Math.min(TICK, this.session.remaining(now)) * 1000 + 1);
     this.#render();
   }
@@ -79,6 +83,7 @@ export class BreathingScreen {
   #stop() {
     clearTimeout(this.timer);
     clearTimeout(this.feedbackTimer);
+    clearRunning();
     this.sound.close();
     letSleep();
   }
@@ -92,9 +97,6 @@ export class BreathingScreen {
     this.root.replaceChildren();
     this.onClose();
   }
-
-  /** Schließt nur, wenn die Zeit um ist; sonst läuft es weiter. */
-  dismiss() { if (this.stage === 'zuEnde') this.#close(); }
 
   #release(time) {
     const result = this.session.release(time, seconds());

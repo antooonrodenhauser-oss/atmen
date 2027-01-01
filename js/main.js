@@ -12,11 +12,12 @@ import { Resampler } from './resampler.js';
 import { Session } from './session.js';
 import { SOUNDS, Sound } from './sound.js';
 import { FILE as CHANGES_FILE, applyChanges } from './claude-changes.js';
-import { watchLaunches } from './launch.js';
+import { openedByIcon } from './launch.js';
 import {
   MEASURED, TAPPED, addRhythm, remember, removeSelected, renameSelected, selectedRhythm, stepSelected,
 } from './rhythm-list.js';
 import { MINUTES, WINDOW, loadSettings, saveSettings, validMinutes } from './settings.js';
+import { loadRunning } from './running.js';
 import { ALARM_AFTER } from './sync-monitor.js';
 
 const $ = (id) => document.getElementById(id);
@@ -56,7 +57,7 @@ function newSound() {
 
 // ---------- Atmen ----------
 
-function startBreathing() {
+function startBreathing(running = null) {
   if (run || breathing) return;
   show('breathing');
   breathing = new BreathingScreen($('breathing'), {
@@ -64,6 +65,7 @@ function startBreathing() {
     minutes: settings.minutes,
     sound: newSound(),
     formatRhythm: rhythmText,
+    running,
     onRhythm: (rhythm) => change(remember(settings, TAPPED, rhythm)),
     onClose: () => {
       breathing = null;
@@ -73,10 +75,13 @@ function startBreathing() {
   });
 }
 
-/** Öffnen über das Symbol: sofort atmen. Änderungen von Claude gelten schon dafür, wenn sie rasch genug da sind. */
+/**
+ * Öffnen über das Symbol: Eine eben noch laufende Sitzung geht weiter, sonst beginnt das Atmen sofort. Änderungen von
+ * Claude gelten schon dafür, wenn sie rasch genug da sind.
+ */
 async function startFromIcon() {
-  breathing?.dismiss();            // schwarzer Bildschirm, weil die Zeit vom letzten Mal um ist
-  if (run || breathing) return;
+  const running = loadRunning();
+  if (running) { startBreathing(running); return; }
   show('breathing');
   await Promise.race([fetchChanges(), new Promise((done) => setTimeout(done, CHANGES_PATIENCE))]);
   startBreathing();
@@ -329,7 +334,7 @@ function preview(alarm = false) {
   previewSound.play({ kind: 'out', time: seconds() + 1.65, alarm });
 }
 
-$('start').onclick = startBreathing;
+$('start').onclick = () => startBreathing();
 $('start-calibrate').onclick = () => start('calibrate');
 $('start-sync').onclick = () => start('sync');
 $('demo').onclick = () => start('sync', { demo: true });
@@ -414,6 +419,5 @@ async function fetchChanges() {
 }
 
 navigator.serviceWorker?.register('sw.js').catch(() => {});
-show('home');
-watchLaunches(startFromIcon);
-fetchChanges();
+if (openedByIcon()) startFromIcon();
+else { show('home'); fetchChanges(); }

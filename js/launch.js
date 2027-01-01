@@ -1,32 +1,17 @@
 // Wurde die App gerade über das Symbol auf dem Startbildschirm geöffnet? Nur dann beginnt das Atmen von selbst.
 // Das Symbol öffnet die Adresse mit einer Marke (start_url und Verknüpfung im Manifest). Sie wird sofort aus der Adresse
 // genommen: Lädt Chrome die Seite später neu (Entsperren, Zurückwechseln, im Hintergrund abgeräumt), fehlt sie.
-// Ist die App noch offen, kommt das Öffnen als Nachricht von sw.js. Das geht unter Android nur über die Verknüpfung
-// „Sofort atmen"; das gewöhnliche App-Symbol holt eine offene App nur nach vorn, ohne dass die Seite es erfährt.
+//
+// Am Pixel geprüft (Android 17, Chrome 159), wenn die App noch im Hintergrund offen ist: Das gewöhnliche App-Symbol holt
+// sie nur nach vorn, die Seite erfährt nichts davon. Die Verknüpfung „Sofort atmen" öffnet dagegen immer eine frische
+// Seite und schließt die alte; eine laufende Sitzung geht dann über running.js weiter.
 const MARK = 'start';
 
-export const hasMark = (url) => new URL(url).searchParams.has(MARK);
-
-/** Dieselbe Adresse ohne Marke. */
-export function withoutMark(url) {
-  const clean = new URL(url);
-  clean.searchParams.delete(MARK);
-  return clean.href;
-}
-
-/**
- * Ruft onLaunch bei jedem Öffnen über das Symbol auf.
- * @param win nur für Tests
- */
-export function watchLaunches(onLaunch, win = window) {
-  win.navigator.serviceWorker?.addEventListener('message', ({ data, ports }) => {
-    const installed = ['standalone', 'fullscreen'].some((mode) => win.matchMedia(`(display-mode: ${mode})`).matches);
-    if (data !== 'start' || !installed) return;      // in einem gewöhnlichen Tab soll nichts von selbst klingen
-    ports[0].postMessage('ja');
-    onLaunch();
-  });
-  win.navigator.serviceWorker?.startMessages();
-  if (!hasMark(win.location.href)) return;
-  win.history.replaceState(null, '', withoutMark(win.location.href));
-  onLaunch();
+/** true, wenn die App über das Symbol geöffnet wurde. Nimmt die Marke aus der Adresse, darum nur einmal aufrufen. */
+export function openedByIcon(win = window) {
+  const url = new URL(win.location.href);
+  if (!url.searchParams.has(MARK)) return false;
+  url.searchParams.delete(MARK);
+  win.history.replaceState(null, '', url.href);
+  return true;
 }

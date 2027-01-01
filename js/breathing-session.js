@@ -39,6 +39,23 @@ export class BreathingSession {
     this.#plan(now + EPS, now);
   }
 
+  /**
+   * Stand zum Fortführen in einer neuen Seite; ein gerade liegender Finger zählt nicht.
+   * @param gap so viel geht die Uhr, in der das Ergebnis gelten soll, vor
+   */
+  snapshot(gap) {
+    const { kind, start, end } = this.held?.phase ?? this.phase;
+    return { rhythm: this.rhythm, phase: { kind, start: start + gap, end: end + gap }, endsAt: this.endsAt + gap };
+  }
+
+  /** Führt eine Sitzung aus snapshot() im selben Takt fort. */
+  resume({ rhythm, phase: { kind, start, end }, endsAt }, gap, now) {
+    this.rhythm = { inSec: rhythm.inSec, outSec: rhythm.outSec };
+    this.phase = { kind, start: start - gap, end: end - gap };
+    this.#endAt(endsAt - gap);
+    this.#plan(now, now);
+  }
+
   remaining(now) { return Math.max(0, this.endsAt - now); }
 
   isOver(now) { return now >= this.endsAt; }
