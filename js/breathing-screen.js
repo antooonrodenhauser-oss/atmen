@@ -9,7 +9,9 @@ import { clearRunning, saveRunning } from './running.js';
 const TICK = 1;
 const FEEDBACK = 1200;
 const SOUND_PATIENCE = 700;        // ms, bis der Hinweis kommt, dass der Ton eine Berührung braucht
+const VOLUME_PATIENCE = 500;       // ms, so lange wartet der erste Ton darauf, dass die Lautstärke gesetzt ist
 const MORE_TIME = 5 * 60;
+const JUST_NOW = 3;                // ist die Zeit schon länger um, hat Anton das Handy womöglich gerade wieder eingeschaltet
 const SLEPT = 2;                   // ab so vielen Sekunden Unterschied zwischen den Uhren hat das Handy geschlafen
 const seconds = () => performance.now() / 1000;
 // Diese Uhr läuft auch weiter, wenn das Handy schläft; performance.now() steht dann womöglich.
@@ -19,12 +21,14 @@ export class BreathingScreen {
   /**
    * Das Atmen beginnt von selbst, sobald der Ton läuft; gibt Chrome ihn nicht frei, beim ersten Tipp irgendwo.
    * @param root leeres Element, das den ganzen Bildschirm füllt
+   * @param volume PhoneVolume aus volume.js
+   * @param percent Lautstärke für diese Sitzung
    * @param onClose Anton will zurück ins Menü
    * @param formatRhythm Rhythmus → Text
    * @param running laufende Sitzung einer früheren Seite, die fortgeführt werden soll (aus running.js), oder null
    */
-  constructor(root, { rhythm, minutes, sound, onRhythm, onClose, formatRhythm, running = null }) {
-    Object.assign(this, { root, minutes, sound, onClose, formatRhythm, running });
+  constructor(root, { rhythm, minutes, sound, volume, percent, onRhythm, onClose, formatRhythm, running = null }) {
+    Object.assign(this, { root, minutes, sound, volume, onClose, formatRhythm, running });
     this.session = new BreathingSession({ rhythm, sound, onRhythm });
     this.stage = 'wartet';         // 'wartet' | 'läuft' | 'zuEnde' | 'zu'
     this.dark = false;
@@ -36,6 +40,8 @@ export class BreathingScreen {
       langsamer: () => this.#changeTempo(-1),
       schneller: () => this.#changeTempo(1),
       mehrZeit: () => { this.session.extend(MORE_TIME, seconds()); this.#tick(); },
+      leiser: () => this.#changeVolume(-1),
+      lauter: () => this.#changeVolume(1),
       dunkel: () => this.#setDark(true),
       hell: () => this.#setDark(false),
       beenden: () => this.#close(),
@@ -45,7 +51,15 @@ export class BreathingScreen {
     this.#listen();
     this.#fullscreen();
     setTimeout(() => { this.soundBlocked = this.stage === 'wartet'; this.#render(); }, SOUND_PATIENCE);
-    sound.whenRunning(() => this.#begin());
+    const prepared = running ? null : this.#prepareVolume(percent);
+    sound.whenRunning(async () => { await prepared; this.#begin(); });
+  }
+
+  /** Fertig, sobald die Lautstärke gesetzt ist, spätestens nach kurzer Zeit. Kommt sie später noch, verschwindet der Hinweis. */
+  #prepareVolume(percent) {
+    const set = this.volume.begin(percent, this.minutes * 60).then((ok) => { this.volumeMissing = !ok; this.#render(); });
+    const late = new Promise((done) => setTimeout(done, VOLUME_PATIENCE)).then(() => { this.volumeMissing ??= true; });
+    return Promise.race([set, late]);
   }
 
   #begin() {
@@ -73,18 +87,19 @@ export class BreathingScreen {
     this.#render();
   }
 
-  /** Schluss ohne ein Zeichen: schwarz und still. Das Handy darf jetzt ausgehen. */
+  /** Schluss ohne ein Zeichen: schwarz und still. MacroDroid schaltet den Bildschirm aus; ohne es geht er von selbst aus. */
   #timeIsUp() {
     this.stage = 'zuEnde';
     this.#setDark(true);
-    this.#stop();
+    this.#stop({ screenOff: !document.hidden && seconds() - this.session.endsAt < JUST_NOW });
   }
 
-  #stop() {
+  #stop({ screenOff = false } = {}) {
     clearTimeout(this.timer);
     clearTimeout(this.feedbackTimer);
     clearRunning();
     this.sound.close();
+    this.volume.end({ screenOff });
     letSleep();
   }
 
@@ -106,6 +121,13 @@ export class BreathingScreen {
   #changeTempo(direction) {
     const ok = this.session.changeTempo(direction, seconds());
     this.#feedback(ok ? `5 % ${direction > 0 ? 'schneller' : 'langsamer'}` : 'Grenze erreicht');
+  }
+
+  async #changeVolume(direction) {
+    const percent = await this.volume.step(direction);
+    if (this.stage !== 'läuft') return;
+    this.volumeMissing = percent === null;
+    this.#feedback(percent === null ? '' : `Lautstärke ${percent} %`);
   }
 
   #setDark(dark) {
@@ -199,6 +221,7 @@ export class BreathingScreen {
     this.note.toggleAttribute('data-active', waiting || !!this.message);
     this.note.textContent = this.message
       || (waiting && (this.soundBlocked ? 'Einmal antippen, dann geht es los' : 'Gleich geht es los'))
+      || (this.volumeMissing && 'Lautstärke nicht gestellt: MacroDroid antwortet nicht')
       || (mayFallAsleep() && 'Der Bildschirm kann ausgehen. Energiesparmodus aus?')
       || 'Berühren = ausatmen, loslassen = einatmen';
   }

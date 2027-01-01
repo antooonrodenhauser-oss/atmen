@@ -19,21 +19,25 @@ import {
 import { MINUTES, WINDOW, loadSettings, saveSettings, validMinutes } from './settings.js';
 import { loadRunning } from './running.js';
 import { ALARM_AFTER } from './sync-monitor.js';
+import { LEVELS, PhoneVolume } from './volume.js';
 
 const $ = (id) => document.getElementById(id);
 const seconds = () => performance.now() / 1000;
+const chosenVolume = () => settings.volumes[settings.level];
 const german = (x, digits = 1) => x.toFixed(digits).replace('.', ',');
 
 const TICK = 100;
 const AHEAD_VISIBLE = 0.5;         // so weit im Voraus werden Töne eingeplant
 const AHEAD_HIDDEN = 2.5;          // im Hintergrund weckt Chrome die Seite nur noch einmal pro Sekunde
 const CHANGES_PATIENCE = 500;      // ms, so lange wartet der Sofortstart auf Änderungen von Claude
+const PREVIEW = 5;                 // Sekunden, bis die Tonprobe verklungen ist
 const LOST_AFTER = 4;              // Sekunden ohne Daten, bis der Warnton kommt
 const ON_PC = /Windows/.test(navigator.userAgent);
 const PC_NO_DATA = 'Am PC liefert die H10 derzeit keine Messdaten. Das ist ein Problem von Windows, '
   + 'nicht von dir oder dem Gurt. Bitte nimm vorerst das Handy.';
 
 const settings = loadSettings();
+const volume = new PhoneVolume();
 let run = null;                    // laufende Sitzung mit Gurt
 let breathing = null;              // laufendes Atmen ohne Gurt
 let recorder = null;               // Messwerte der letzten Sitzung
@@ -41,7 +45,6 @@ let recorder = null;               // Messwerte der letzten Sitzung
 function change(values) {
   Object.assign(settings, values);
   saveSettings(settings);
-  run?.sound.setVolume(settings.volume);
   run?.sound.setVoice(settings.sound);
   run?.session.setWindow(settings.windowSec);
   run?.session.setAlarmAfter(settings.alarmAfter);
@@ -50,7 +53,6 @@ function change(values) {
 
 function newSound() {
   const sound = new Sound();
-  sound.setVolume(settings.volume);
   sound.setVoice(settings.sound);
   return sound;
 }
@@ -59,11 +61,14 @@ function newSound() {
 
 function startBreathing(running = null) {
   if (run || breathing) return;
+  clearTimeout(previewEnd);
   show('breathing');
   breathing = new BreathingScreen($('breathing'), {
     rhythm: selectedRhythm(settings),
     minutes: settings.minutes,
     sound: newSound(),
+    volume,
+    percent: chosenVolume(),
     formatRhythm: rhythmText,
     running,
     onRhythm: (rhythm) => change(remember(settings, TAPPED, rhythm)),
@@ -121,6 +126,8 @@ async function start(mode, { demo = false } = {}) {
     scheduledUntil: 0, tones: [],
   };
   run.timer = setInterval(tick, TICK);
+  clearTimeout(previewEnd);
+  volume.begin(chosenVolume());
   connect(device);
   keepAwake();
   show('session');
@@ -180,6 +187,7 @@ function stop() {
   clearInterval(run.timer);
   run.belt.stop();
   run.sound.close();
+  volume.end();
   letSleep();
   run = null;
   show('home');
@@ -189,6 +197,7 @@ function stop() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   fetchChanges();
+  recoverVolume();
   run?.sound.resume();
 });
 
@@ -277,7 +286,7 @@ function draw() {
 }
 
 function renderSettings() {
-  const { rhythms, selected, windowSec, alarmAfter, volume, sound, minutes } = settings;
+  const { rhythms, selected, windowSec, alarmAfter, level, sound, minutes } = settings;
   const rhythm = selectedRhythm(settings);
   $('start-info').textContent = `${selected} · ${minutes === 1 ? '1 Minute' : `${minutes} Minuten`}`;
   for (const button of $('minutes').children) button.ariaPressed = String(Number(button.dataset.minutes) === minutes);
@@ -297,7 +306,9 @@ function renderSettings() {
   $('window-note').hidden = windowSec <= limit;
   $('window-note').textContent = `Bei diesem schnellen Takt gelten höchstens ± ${german(limit, 2)} s.`;
   $('alarm-after-value').textContent = tonesText(alarmAfter);
-  for (const slider of document.querySelectorAll('.volume')) slider.value = volume;
+  for (const button of $('levels').children) button.ariaPressed = String(button.dataset.level === level);
+  $('volume').value = chosenVolume();
+  $('volume-value').textContent = `${chosenVolume()} %`;
   for (const button of $('sounds').children) button.ariaPressed = String(button.dataset.sound === sound);
 }
 
@@ -310,6 +321,15 @@ for (const [id, { name }] of Object.entries(SOUNDS)) {
   button.onclick = () => { change({ sound: id }); preview(); };
   $('sounds').append(button);
 }
+
+for (const level of LEVELS) {
+  const button = document.createElement('button');
+  button.textContent = level;
+  button.dataset.level = level;
+  button.onclick = () => change({ level });
+  $('levels').append(button);
+}
+$('volume').oninput = () => change({ volumes: { ...settings.volumes, [settings.level]: Number($('volume').value) } });
 
 for (const minutes of MINUTES.choices) {
   const button = document.createElement('button');
@@ -324,12 +344,17 @@ $('minutes-own').onchange = () => {
 };
 
 let previewSound = null;
-/** Spielt einmal ein und aus, im Alarm-Fall auch den Alarm. */
-function preview(alarm = false) {
+let previewEnd;
+/** Spielt einmal ein und aus, im Alarm-Fall auch den Alarm, in der gewählten Lautstärke. Danach ist sie wieder wie vorher. */
+async function preview(alarm = false) {
   previewSound ??= new Sound();
   previewSound.resume();
-  previewSound.setVolume(settings.volume);
   previewSound.setVoice(settings.sound);
+  clearTimeout(previewEnd);
+  await volume.begin(chosenVolume(), PREVIEW);
+  if (run || breathing) return;
+  clearTimeout(previewEnd);
+  previewEnd = setTimeout(() => volume.end(), PREVIEW * 1000);
   previewSound.play({ kind: 'in', time: seconds() + 0.15, alarm });
   previewSound.play({ kind: 'out', time: seconds() + 1.65, alarm });
 }
@@ -355,9 +380,6 @@ $('choose').onclick = async () => {
 $('test-tones').onclick = () => preview();
 $('test-alarm').onclick = () => preview(true);
 
-for (const slider of document.querySelectorAll('.volume')) {
-  slider.oninput = () => change({ volume: Number(slider.value) });
-}
 for (const button of document.querySelectorAll('[data-rhythm]')) {
   button.onclick = () => change(stepSelected(settings, button.dataset.rhythm, Number(button.dataset.step)));
 }
@@ -369,6 +391,8 @@ $('rhythm-rename').onclick = async () => {
 $('rhythm-delete').onclick = async () => {
   if (await ask(`Rhythmus „${settings.selected}“ löschen?`, { ok: 'Löschen' }) !== null) change(removeSelected(settings));
 };
+$('quieter').onclick = () => volume.step(-1);
+$('louder').onclick = () => volume.step(1);
 $('slower').onclick = () => run.session.changeTempo(-1, Math.max(run.scheduledUntil, seconds()));
 $('faster').onclick = () => run.session.changeTempo(1, Math.max(run.scheduledUntil, seconds()));
 for (const button of document.querySelectorAll('[data-window]')) {
@@ -393,6 +417,12 @@ $('save').onclick = () => {
 if (!bluetoothAvailable()) {
   $('no-bluetooth').hidden = false;
   $('start-calibrate').disabled = $('start-sync').disabled = true;
+}
+
+// ---------- Lautstärke nach einer abgebrochenen Sitzung ----------
+
+function recoverVolume() {
+  if (!run && !breathing && !loadRunning()) volume.recover();
 }
 
 // ---------- Änderungen von Claude ----------
@@ -420,4 +450,4 @@ async function fetchChanges() {
 
 navigator.serviceWorker?.register('sw.js').catch(() => {});
 if (openedByIcon()) startFromIcon();
-else { show('home'); fetchChanges(); }
+else { show('home'); fetchChanges(); recoverVolume(); }

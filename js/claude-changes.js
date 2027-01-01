@@ -3,9 +3,10 @@
 // einmal angewendet (gemerkt an ihrem „stand") und lässt alles, was sie nicht nennt, wie es ist.
 import { SOUNDS } from './sound.js';
 import { arrange, cleanName, makeRhythm, selectedRhythm, validName, withRhythm } from './rhythm-list.js';
-import { rememberApplied, validAlarmAfter, validSound, validVolume, validWindow } from './settings.js';
+import { rememberApplied, validAlarmAfter, validSound, validWindow } from './settings.js';
 import { ALARM_AFTER } from './sync-monitor.js';
 import { LIMITS } from './rhythm.js';
+import { toStep } from './volume.js';
 
 export const FILE = 'einstellungen.json';
 export const MAX_CHANGES = 50;     // mehr nicht, damit keine längst angewendete Änderung vergessen und neu angewendet wird
@@ -41,7 +42,7 @@ export function checkChange(change, i = 0) {
     bad(`„warnenNach" muss eine ganze Zahl von ${ALARM_AFTER.min} bis ${ALARM_AFTER.max} sein`);
   }
   if ('fenster' in change && !validWindow(change.fenster)) bad('„fenster" muss zwischen 0.5 und 2 liegen (Sekunden)');
-  if ('lautstaerke' in change && !validVolume(change.lautstaerke)) bad('„lautstaerke" muss zwischen 0 und 1 liegen');
+  if ('lautstaerke' in change && !(change.lautstaerke >= 0 && change.lautstaerke <= 1 && typeof change.lautstaerke === 'number')) bad('„lautstaerke" muss zwischen 0 und 1 liegen');
   if ('ton' in change && !validSound(change.ton)) bad(`„ton" muss einer von ${Object.keys(SOUNDS).join(', ')} sein`);
   return errors;
 }
@@ -91,7 +92,9 @@ function applyOne(settings, change) {
       ...settings,
       alarmAfter: change.warnenNach ?? settings.alarmAfter,
       windowSec: change.fenster ?? settings.windowSec,
-      volume: change.lautstaerke ?? settings.volume,
+      // 0 bis 1 = Medienlautstärke des Handys für die gewählte Stufe; die Auswahl und die anderen Stufen bleiben.
+      volumes: change.lautstaerke === undefined ? settings.volumes
+        : { ...settings.volumes, [settings.level]: toStep(change.lautstaerke * 100) },
       sound: change.ton ?? settings.sound,
     }, rhythms, chosen),
   };

@@ -50,8 +50,6 @@ export class Sound {
 
   resume() { if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); }
 
-  setVolume(volume) { this.master.gain.value = volume ** 1.6; }
-
   setVoice(id) { this.voice = SOUNDS[id]; }
 
   /** Rechnet die Uhr des Handys in die Uhr der Tonausgabe um, samt Verzögerung bis zum Lautsprecher oder Ohrhörer. */

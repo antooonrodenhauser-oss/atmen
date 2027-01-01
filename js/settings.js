@@ -3,6 +3,7 @@ import { MEASURED, arrange, defaultRhythm, makeRhythm } from './rhythm-list.js';
 import { validRhythm } from './rhythm.js';
 import { SOUNDS } from './sound.js';
 import { ALARM_AFTER } from './sync-monitor.js';
+import { LEVELS, VOLUME, toStep } from './volume.js';
 
 const KEY = 'guided-breathing';
 export const WINDOW = { min: 0.5, max: 2, step: 0.25 };
@@ -10,7 +11,9 @@ export const MINUTES = { min: 1, max: 180, choices: [2, 5, 10, 15, 20, 30, 45] }
 const APPLIED_KEEP = 200;                     // so viele angewendete Änderungen von Claude werden gemerkt (Datei: höchstens 50)
 
 export const DEFAULTS = {
-  volume: 0.7, windowSec: 1, alarmAfter: ALARM_AFTER.default, sound: 'glocke',
+  volumes: { leise: 20, mittel: 40, laut: 60 }, // Medienlautstärke des Handys in Prozent
+  level: 'mittel',                            // gewählte Stufe
+  windowSec: 1, alarmAfter: ALARM_AFTER.default, sound: 'glocke',
   minutes: 20,                                // so lange dauert „Atmen"
   rhythms: [defaultRhythm()],
   selected: defaultRhythm().name,
@@ -18,7 +21,7 @@ export const DEFAULTS = {
 };
 
 const inRange = (x, min, max) => Number.isFinite(x) && x >= min && x <= max;
-export const validVolume = (x) => inRange(x, 0, 1);
+export const validVolume = (x) => inRange(x, VOLUME.min, VOLUME.max);
 export const validWindow = (x) => inRange(x, WINDOW.min, WINDOW.max);
 export const validAlarmAfter = (x) => Number.isInteger(x) && inRange(x, ALARM_AFTER.min, ALARM_AFTER.max);
 export const validSound = (x) => typeof x === 'string' && Object.hasOwn(SOUNDS, x);
@@ -46,7 +49,9 @@ export function parseSettings(text) {
   raw = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const rhythms = parseRhythms(raw);
   return arrange({
-    volume: validVolume(raw.volume) ? raw.volume : DEFAULTS.volume,
+    volumes: Object.fromEntries(LEVELS.map((level) =>
+      [level, validVolume(raw.volumes?.[level]) ? toStep(raw.volumes[level]) : DEFAULTS.volumes[level]])),
+    level: LEVELS.includes(raw.level) ? raw.level : DEFAULTS.level,
     windowSec: validWindow(raw.windowSec) ? raw.windowSec : DEFAULTS.windowSec,
     alarmAfter: validAlarmAfter(raw.alarmAfter) ? raw.alarmAfter : DEFAULTS.alarmAfter,
     sound: validSound(raw.sound) ? raw.sound : DEFAULTS.sound,

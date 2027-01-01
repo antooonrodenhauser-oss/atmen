@@ -12,6 +12,8 @@ export const AREAS = [
   { left: 50, top: 0, width: 50, height: 40, tipp: 'schneller', halten: 'dunkel', text: 'Schneller', hint: HOLD_HINT },
   { left: 0, top: 40, width: 100, height: 20, halten: 'dunkel' },
   { left: 0, top: 40, width: 36, height: 20, tipp: 'mehrZeit', halten: 'dunkel', text: '+5 Min', key: true },
+  { left: 36, top: 50, width: 20, height: 10, tipp: 'leiser', halten: 'dunkel', text: 'leiser', key: true },
+  { left: 56, top: 50, width: 20, height: 10, tipp: 'lauter', halten: 'dunkel', text: 'lauter', key: true },
   { left: 76, top: 40, width: 24, height: 10, tipp: 'beenden', halten: 'dunkel', text: 'Beenden', key: true },
   { left: 0, top: 60, width: 100, height: 40, beruehren: 'ausatmen', loslassen: 'einatmen', abbruch: 'dochNicht' },
 ];
